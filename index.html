@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="メモ">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>メモ</title>
+<style>
+  :root { color-scheme: light; --bg: #fff; --fg: #1d1c1d; --muted: #8a8a8a; }
+  html, body { height: 100%; margin: 0; background: var(--bg); }
+  #note {
+    box-sizing: border-box;
+    display: block;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+             calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+    border: 0;
+    outline: none;
+    resize: none;
+    scrollbar-gutter: stable; /* スクロールバーの有無で折り返し位置が変わらないよう、常に領域を確保 */
+    background: var(--bg);
+    color: var(--fg);
+    font: 17px/1.6 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }
+  @supports not (scrollbar-gutter: stable) {
+    #note { overflow-y: scroll; } /* 非対応ブラウザは常時スクロールバー表示で代用 */
+  }
+  /* カーソル移動バー（キーボードの真上に追従）。タッチ操作が主の端末（スマホ・タブレット）のみ表示 */
+  #bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: none;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px calc(12px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
+    background: var(--bg);
+    border-top: 1px solid var(--muted);
+  }
+  @media (pointer: coarse) {
+    #bar { display: flex; }
+    #note { padding-bottom: calc(64px + env(safe-area-inset-bottom)); } /* 文末がバーに隠れないように */
+  }
+  #bar.kb { padding-bottom: 8px; }
+  #bar button {
+    flex: 1;
+    max-width: 120px;
+    height: 40px;
+    border: 1px solid var(--muted);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 20px/1 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #bar button:active { background: var(--muted); }
+</style>
+</head>
+<body>
+<textarea id="note" placeholder="ここにメモを入力" autofocus spellcheck="false"></textarea>
+<div id="bar">
+  <button type="button" data-dir="-1" aria-label="カーソルを左へ">◀</button>
+  <button type="button" data-dir="1" aria-label="カーソルを右へ">▶</button>
+</div>
+<script>
+  const note = document.getElementById('note');
+  const KEY = 'draft';
+  // 端末内にだけ一時保持（アプリ切替で消えないように）。共有・エクスポート機能はなし。
+  try { note.value = localStorage.getItem(KEY) ?? ''; } catch {}
+  note.addEventListener('input', () => {
+    try { localStorage.setItem(KEY, note.value); } catch {}
+  });
+
+  const bar = document.getElementById('bar');
+  // ボタンを押してもテキストエリアのフォーカス（キーボード）を外さない
+  bar.addEventListener('mousedown', (e) => e.preventDefault());
+
+  // カーソル移動（iOSでカーソルを動かしにくいため）
+  const isHigh = (c) => c >= 0xd800 && c <= 0xdbff;
+  const isLow = (c) => c >= 0xdc00 && c <= 0xdfff;
+  // サロゲートペア（絵文字など）を1文字として扱って1つ動かす
+  const stepPos = (text, pos, dir) => {
+    if (dir < 0) {
+      if (pos <= 0) return 0;
+      return isLow(text.charCodeAt(pos - 1)) && pos >= 2 && isHigh(text.charCodeAt(pos - 2)) ? pos - 2 : pos - 1;
+    }
+    if (pos >= text.length) return text.length;
+    return isHigh(text.charCodeAt(pos)) && isLow(text.charCodeAt(pos + 1)) ? pos + 2 : pos + 1;
+  };
+
+  const moveCursor = (dir) => {
+    note.focus({ preventScroll: true });
+    const { selectionStart: s, selectionEnd: e, value } = note;
+    // 範囲選択中は通常のキー操作と同じく、選択の端に折りたたむ
+    const pos = s !== e ? (dir < 0 ? s : e) : stepPos(value, s, dir);
+    note.setSelectionRange(pos, pos);
+  };
+
+  const REPEAT_DELAY = 250;
+  const REPEAT_INTERVAL = 60;
+  let holdTimer = 0;
+  let repeatTimer = 0;
+  const stopRepeat = () => {
+    clearTimeout(holdTimer);
+    clearInterval(repeatTimer);
+  };
+
+  document.querySelectorAll('#bar button').forEach((btn) => {
+    const dir = Number(btn.dataset.dir);
+    // ボタンにフォーカスを奪わせない。動作は pointerdown 側で行う（clickは使わない）
+    btn.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('pointerdown', () => {
+      stopRepeat();
+      moveCursor(dir);
+      holdTimer = setTimeout(() => {
+        repeatTimer = setInterval(() => moveCursor(dir), REPEAT_INTERVAL);
+      }, REPEAT_DELAY);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => btn.addEventListener(t, stopRepeat));
+  });
+
+  // iOSはキーボードが出てもレイアウトが縮まないので、visualViewport でバーをキーボード上に移動
+  const vv = window.visualViewport;
+  if (vv) {
+    const placeBar = () => {
+      const offset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      bar.style.bottom = `${offset}px`;
+      bar.classList.toggle('kb', offset > 50);
+    };
+    vv.addEventListener('resize', placeBar);
+    vv.addEventListener('scroll', placeBar);
+    placeBar();
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(err => console.error('Service Worker 登録に失敗:', err));
+  }
+</script>
+</body>
+</html>
